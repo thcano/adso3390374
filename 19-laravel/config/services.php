@@ -35,4 +35,9 @@ return [
         ],
     ],
 
+    'random_profiles' => [
+        'key' => env('RANDOM_PROFILES_API_KEY'),
+        'base_url' => 'https://random-profiles.com/v1',
+    ],
+
 ];

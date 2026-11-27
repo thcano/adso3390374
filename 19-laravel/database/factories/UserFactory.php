@@ -4,77 +4,138 @@ namespace Database\Factories;
 
 use App\Models\User;
 use Illuminate\Database\Eloquent\Factories\Factory;
-use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 class UserFactory extends Factory
 {
-
     protected static ?string $password;
+
     public function definition(): array
     {
-        // 1. Faker decide el género
+        // Faker decide género 
         $gender = $this->faker->randomElement(['Male', 'Female']);
+        $apiGender = strtolower($gender); // 'male' o 'female'
 
-        // minúscula
-        $genderForFaker = strtolower($gender);
+        $profile = $this->fetchProfile($apiGender);
 
-        // 2. Faker genera nombre basado en género
+        if (! $profile) {
+            return $this->fallbackDefinition($gender);
+        }
 
-        $firstName = $this->faker->firstName($genderForFaker);
-        $lastName = $this->faker->lastName();
-        $fullname = "{$firstName} {$lastName}";
+        // Extraer datos del perfil
+        $firstName = $profile['name']['first'] ?? 'Unknown';
+        $lastName  = $profile['name']['last']  ?? 'User';
+        $fullname  = trim("{$firstName} {$lastName}");
 
-        // 3. Email sobre el nombre
-
-        $email = strtolower(Str::slug($firstName . '.' . $lastName, '.'))
-            . $this->faker->unique()->numberBetween(1, 9999)
-            . '@gmail.com';
-
-        // 4. Fecha de nacimiento (1974 - 2004)
-        $birthdate = $this->faker->dateTimeBetween('1974-01-01', '2004-12-31')->format('Y-m-d');
-
-        // 5. Foto según género
-        $photoPath = $this->downloadPixelArtAvatar($fullname, $gender);
+        // Descargar la foto y guardarla en storage/app/public/photos/users
+        $photoPath = $this->downloadPhoto($profile['photo'] ?? null);
 
         return [
             'document'          => $this->faker->unique()->numerify('75######'),
             'fullname'          => $fullname,
             'gender'            => $gender,
-            'birthdate'         => $birthdate,
+            'birthdate'         => $profile['identity']['date_of_birth']
+                ?? $profile['date_of_birth']
+                ?? $this->faker->dateTimeBetween('1974-01-01', '2004-12-31')->format('Y-m-d'),
             'photo'             => $photoPath,
             'phone'             => $this->faker->numerify('320#######'),
-            'email'             => $email,
+            'email'             => $profile['email'] ?? strtolower(Str::slug($firstName . '.' . $lastName, '.')) . '@mail.com',
             'email_verified_at' => now(),
-            'password'          => bcrypt('12345')
+            'password'          => bcrypt('12345'),
+            'remember_token'    => Str::random(10),
+            'is_active'         => true,
+            'role'              => 'Customer',
         ];
     }
-    private function downloadPixelArtAvatar(string $seed, string $gender): string
+
+    /**
+     * Consulta la API de random-profiles y devuelve un perfil
+     */
+    private function fetchProfile(string $apiGender): ?array
     {
-        $url = "https://api.dicebear.com/11.x/pixel-art/svg?seed=" . urlencode($seed);
+        try {
+            $response = Http::withHeaders([
+                'X-API-Key' => config('services.random_profiles.key'),
+            ])
+                ->timeout(10)
+                ->get(config('services.random_profiles.base_url') . '/profiles', [
+                    'count'       => 1,
+                    'gender'      => $apiGender,
+                    'fields'      => 'name,email,identity,photo',
+                    'photo_size'  => 512,
+                    'photo_format' => 'jpg',
+                ]);
 
-        $filename = Str::random(20) . '.svg';
+            if ($response->successful()) {
+                return $response->json('profiles.0') ?? $response->json('0');
+            }
+
+            logger()->warning('RandomProfiles API falló', [
+                'status' => $response->status(),
+                'body'   => $response->body(),
+            ]);
+        } catch (\Throwable $e) {
+            logger()->error('RandomProfiles API excepción: ' . $e->getMessage());
+        }
+
+        return null;
+    }
+
+    /**
+     * Descarga la foto del perfil
+     */
+    private function downloadPhoto(?string $url): string
+    {
+        if (! $url) {
+            return 'no-photo.webp';
+        }
+
         $directory = 'photos/users';
-
-        if (!Storage::disk('public')->exists($directory)) {
+        if (! Storage::disk('public')->exists($directory)) {
             Storage::disk('public')->makeDirectory($directory);
         }
 
         try {
-            $svgContent = file_get_contents($url);
-            if ($svgContent !== false) {
-                Storage::disk('public')->put("{$directory}/{$filename}", $svgContent);
-                return "photos/users/{$filename}";
+            $imageContent = Http::timeout(15)->get($url)->body();
+            if ($imageContent) {
+                $filename = Str::random(20) . '.jpg';
+                Storage::disk('public')->put("{$directory}/{$filename}", $imageContent);
+                return "{$directory}/{$filename}";
             }
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
+            logger()->error('Error descargando foto: ' . $e->getMessage());
         }
 
         return 'no-photo.webp';
     }
+
     /**
-     * Indicate that the model's email address should be unverified.
+     * Fallback con Faker
      */
+    private function fallbackDefinition(string $gender): array
+    {
+        $firstName = $this->faker->firstName(strtolower($gender));
+        $lastName  = $this->faker->lastName();
+        $fullname  = "{$firstName} {$lastName}";
+
+        return [
+            'document'          => $this->faker->unique()->numerify('75######'),
+            'fullname'          => $fullname,
+            'gender'            => $gender,
+            'birthdate'         => $this->faker->dateTimeBetween('1974-01-01', '2004-12-31')->format('Y-m-d'),
+            'photo'             => 'no-photo.webp',
+            'phone'             => $this->faker->numerify('320#######'),
+            'email'             => strtolower(Str::slug($firstName . '.' . $lastName, '.')) . $this->faker->unique()->numberBetween(1, 9999) . '@mail.com',
+            'email_verified_at' => now(),
+            'password'          => bcrypt('12345'),
+            'remember_token'    => Str::random(10),
+            'is_active'         => true,
+            'role'              => 'Customer',
+        ];
+    }
+
     public function unverified(): static
     {
         return $this->state(fn(array $attributes) => [
