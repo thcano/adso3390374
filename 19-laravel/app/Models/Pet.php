@@ -17,5 +17,8 @@ use Illuminate\Database\Eloquent\Attributes\Fillable;
 ])]
 class Pet extends Model
 {
-    //
+    # Relationship: One Pet has one Adoption (1:1)
+    public function adoption() {
+        return $this->hasOne(Adoption::class);
+    }
 }
